@@ -32,6 +32,9 @@ blob_fixups: blob_fixups_user_type = {
     'vendor/etc/camera/pureView_parameter.xml': blob_fixup().regex_replace(
         r'=([0-9]+)>', r'="\1">'
     ),
+    'vendor/etc/libnfc-nxp.conf': blob_fixup()
+        .regex_replace(r'(NXPLOG_[A-Z]+_LOGLEVEL)=0x03', r'\1=0x01')
+        .regex_replace('NFC_DEBUG_ENABLED=1', 'NFC_DEBUG_ENABLED=0'),
     (
         'vendor/lib64/hw/com.qti.chi.override.so',
         'vendor/lib64/libcamxcommonutils.so',
