@@ -11,6 +11,7 @@
 #include <android-base/logging.h>
 #include <android-base/unique_fd.h>
 #include <display/drm/mi_disp.h>
+#include <errno.h>
 #include <poll.h>
 #include <sys/ioctl.h>
 
@@ -58,17 +59,21 @@ RawLightNotifier::~RawLightNotifier() {
 }
 
 void RawLightNotifier::notify() {
-    Result res;
+    if (mQueue == nullptr) {
+        LOG(ERROR) << "failed to initialize raw light sensor queue";
+        return;
+    }
 
     android::base::unique_fd disp_fd_ =
             android::base::unique_fd(open(kDispFeatureDevice.c_str(), O_RDWR));
     if (disp_fd_.get() == -1) {
         LOG(ERROR) << "failed to open " << kDispFeatureDevice;
+        return;
     }
 
     // Enable the sensor initially
-    res = mQueue->enableSensor(mSensorHandle, 20000 /* sample period */, 0 /* latency */);
-    if (res != Result::OK) {
+    auto initialRet = mQueue->enableSensor(mSensorHandle, 20000 /* sample period */, 0 /* latency */);
+    if (!initialRet.isOk() || static_cast<Result>(initialRet) != Result::OK) {
         LOG(ERROR) << "failed to enable sensor";
     } else isEnable = true;
 
@@ -90,16 +95,20 @@ void RawLightNotifier::notify() {
             .events = POLLIN,
     };
 
-    _oem_msg* msg = new _oem_msg;
+    _oem_msg msg{};
     notify_t notifyType;
     float value;
 
     while (mActive) {
-        int rc = poll(&dispEventPoll, 1, -1);
+        int rc = poll(&dispEventPoll, 1, 1000);
         if (rc < 0) {
-            LOG(ERROR) << "failed to poll " << kDispFeatureDevice << ", err: " << rc;
-            continue;
+            if (errno == EINTR) continue;
+            PLOG(ERROR) << "failed to poll " << kDispFeatureDevice;
+            break;
         }
+        if (rc == 0) continue;
+        if (dispEventPoll.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+        if (!(dispEventPoll.revents & POLLIN)) continue;
 
         std::shared_ptr<disp_event_resp> response = parseDispEvent(disp_fd_.get());
         if (response == nullptr) {
@@ -112,17 +121,17 @@ void RawLightNotifier::notify() {
             switch (response->data[0]) {
                 case MI_DISP_POWER_ON:
                     if (!isEnable) {
-                        res = mQueue->enableSensor(mSensorHandle, 20000 /* sample period */,
+                        auto ret = mQueue->enableSensor(mSensorHandle, 20000 /* sample period */,
                                                    0 /* latency */);
-                        if (res != Result::OK) {
+                        if (!ret.isOk() || static_cast<Result>(ret) != Result::OK) {
                             LOG(ERROR) << "failed to enable sensor";
                         } else isEnable = true;
                     }
                     break;
                 default:
                     if (isEnable) {
-                        res = mQueue->disableSensor(mSensorHandle);
-                        if (res != Result::OK) {
+                        auto ret = mQueue->disableSensor(mSensorHandle);
+                        if (!ret.isOk() || static_cast<Result>(ret) != Result::OK) {
                             LOG(ERROR) << "failed to disable sensor";
                         } else isEnable = false;
                     }
@@ -151,13 +160,13 @@ void RawLightNotifier::notify() {
                     continue;
             }
         }
-        msg->sensorType = kSensorTypeAmbientlightRaw;
-        msg->notifyType = notifyType;
-        msg->notifyTypeFloat = notifyType;
-        msg->value = value;
-        msg->unknown1 = 1;
-        msg->unknown2 = 5;
+        msg.sensorType = kSensorTypeAmbientlightRaw;
+        msg.notifyType = notifyType;
+        msg.notifyTypeFloat = notifyType;
+        msg.value = value;
+        msg.unknown1 = 1;
+        msg.unknown2 = 5;
 
-        SscCalApiWrapper::getInstance().processMsg(msg);
+        SscCalApiWrapper::getInstance().processMsg(&msg);
     }
 }
