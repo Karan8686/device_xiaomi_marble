@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <aidl/android/hardware/power/Mode.h>
+#include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <utils.h>
 
@@ -9,17 +11,16 @@ extern "C" void power_enforce_node_ceilings(void);
 namespace aidl::android::hardware::power::impl {
 namespace {
 
-// Qualcomm perf resource for a CPU minimum frequency request in MHz.
-// These are short starting values for testing on SM7475.
-constexpr int kCpuMinFreq = 0x40800000;
+// Experimental onset windows. The caller owns scene generations and must
+// supply a monotonic time in ms. Never use a timed-out vendor handle again.
 struct Hint {
     Mode mode;
     int minMHz;
     int durationMs;
     int handle = 0;
+    int64_t deadline = 0;
 };
 
-std::mutex lock;
 Hint hints[] = {
     {Mode::APP_START, 1651, 350},
     {Mode::UI_ANIMATION, 1324, 150},
@@ -34,34 +35,52 @@ Hint* findHint(Mode mode) {
     return nullptr;
 }
 
+// QTI setMode is one-way. Symbol availability alone cannot guarantee a
+// substitute after failed acquisition or bound a delayed enable. Keep the
+// standalone lock experiment out of the service until both are resolved.
+bool eligible(const Hint&) {
+    return false;
+}
+
+[[maybe_unused]] bool updateLock(Hint& hint, bool enabled, int64_t nowMs) {
+    if (nowMs >= hint.deadline) hint.handle = 0;
+    if (!enabled) {
+        if (hint.handle > 0) release_request(hint.handle);
+        hint.handle = 0;
+        return true;
+    }
+    if (hint.handle > 0) return true;
+    constexpr int kBigCoreMinFreq = 0x40800000;
+    int resources[] = {kBigCoreMinFreq, hint.minMHz};
+    const int handle = interaction_with_handle(0, hint.durationMs, 2, resources);
+    if (handle <= 0) return false;
+    hint.handle = handle;
+    hint.deadline = nowMs + hint.durationMs;
+    return true;
+}
+
 }  // namespace
 
 bool isDeviceSpecificModeSupported(Mode mode, bool* supported) {
-    if (!findHint(mode)) return false;
-    *supported = true;
+    const auto* hint = findHint(mode);
+    if (!hint) return false;
+    *supported = eligible(*hint);
     return true;
 }
 
 bool setDeviceSpecificMode(Mode mode, bool enabled) {
     auto* hint = findHint(mode);
-    if (!hint) return false;
-
+    if (!hint || !eligible(*hint)) return false;
+    static std::mutex mutex;
+    bool handled;
     {
-        std::lock_guard<std::mutex> guard(lock);
-        // Each mode owns its lock. The vendor timeout also bounds a missed disable.
-        if (hint->handle > 0) {
-            release_request(hint->handle);
-            hint->handle = 0;
-        }
-        if (enabled) {
-            int resources[] = {kCpuMinFreq, hint->minMHz};
-            const int handle = interaction_with_handle(0, hint->durationMs, 2, resources);
-            if (handle > 0) hint->handle = handle;
-        }
+        std::lock_guard<std::mutex> guard(mutex);
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        handled = updateLock(*hint, enabled,
+                             std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
     }
-    // QTI returns early for extension modes, before its usual ceiling check.
-    power_enforce_node_ceilings();
-    return true;
+    if (handled) power_enforce_node_ceilings();
+    return handled;
 }
 
 }  // namespace aidl::android::hardware::power::impl

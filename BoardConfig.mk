@@ -42,5 +42,6 @@ TARGET_2ND_CPU_ABI :=
 TARGET_2ND_CPU_ABI2 :=
 TARGET_2ND_CPU_VARIANT :=
 
-# AxDragonite interaction modes for the Qualcomm Power HAL
-$(call soong_config_set,qtipower,mode_ext_lib,//device/xiaomi/marble:libpower_modes_marble)
+# Match the optional mode bitmap to QTI support checks (power/patches).
+# No mode_ext_lib until a bounded, independent failure path is available.
+$(call soong_config_set_bool,qtipower,marble_axion_power,true)

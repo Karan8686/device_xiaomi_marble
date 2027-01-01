@@ -1,0 +1,65 @@
+diff --git a/ax_dragonite/ax_dragonite_server/src/com/android/server/axdragonite/AxDragoniteExt.kt b/ax_dragonite/ax_dragonite_server/src/com/android/server/axdragonite/AxDragoniteExt.kt
+index 16aaa2f..119cf21 100644
+--- a/ax_dragonite/ax_dragonite_server/src/com/android/server/axdragonite/AxDragoniteExt.kt
++++ b/ax_dragonite/ax_dragonite_server/src/com/android/server/axdragonite/AxDragoniteExt.kt
+@@ -17,4 +17,5 @@
+ package com.android.server.axdragonite
+
++import android.os.Build
+ import android.os.PowerManagerInternal
+ import com.android.server.LocalServices
+@@ -34,4 +35,18 @@ class AxDragoniteExt(private val host: AxDragoniteImpl) {
+     private val axSupported = mutableMapOf<Int, Boolean>()
+
++    // Only Marble's UI scenes use this workaround. Preserve other products and benchmarks.
++    private val fallbackTimers = mutableMapOf<Int, Runnable>()
++
++    private fun marbleTimeout(mode: Int): Long {
++        if (Build.DEVICE != "marble" && Build.DEVICE != "marblein") return 0
++        return when (mode) {
++            PowerManagerInternal.MODE_APP_START -> 5000L
++            PowerManagerInternal.MODE_UI_ANIMATION,
++            PowerManagerInternal.MODE_SYSTEM_UI,
++            PowerManagerInternal.MODE_FLING -> 1000L
++            else -> 0L
++        }
++    }
++
+     fun init() {
+         powerManagerInternal = LocalServices.getService(PowerManagerInternal::class.java)
+@@ -52,5 +67,5 @@ class AxDragoniteExt(private val host: AxDragoniteImpl) {
+         if (!ok) {
+             refCounts.remove(mode)
+-            return checked
++            return checked && marbleTimeout(mode) == 0L
+         }
+         return true
+@@ -87,4 +102,22 @@ class AxDragoniteExt(private val host: AxDragoniteImpl) {
+             sessions[handle] =
+                 hints.fallbackModes.mapNotNull { m -> if (hold(pm, m, false)) m else null }
++            // One-shot boosts need no session. Bound fallback holds even if a
++            // scene loses its release. Reference counting protects other owners.
++            val timeout = marbleTimeout(hints.axPowerMode)
++            if (timeout > 0) {
++                if (sessions[handle].isNullOrEmpty()) {
++                    sessions.remove(handle)
++                } else {
++                    val timer = object : Runnable {
++                        override fun run() {
++                            synchronized(lock) {
++                                if (fallbackTimers[handle] === this) releaseBoost(handle)
++                            }
++                        }
++                    }
++                    fallbackTimers[handle] = timer
++                    if (!host.mManagerHandler.postDelayed(timer, timeout)) releaseBoost(handle)
++                }
++            }
+             return handle
+         }
+@@ -93,4 +126,5 @@ class AxDragoniteExt(private val host: AxDragoniteImpl) {
+     fun releaseBoost(handle: Int) {
+         synchronized(lock) {
++            fallbackTimers.remove(handle)?.let { host.mManagerHandler.removeCallbacks(it) }
+             val modes = sessions.remove(handle) ?: return
+             val pm = powerManagerInternal ?: return
