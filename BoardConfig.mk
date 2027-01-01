@@ -41,7 +41,3 @@ TARGET_2ND_ARCH_VARIANT :=
 TARGET_2ND_CPU_ABI :=
 TARGET_2ND_CPU_ABI2 :=
 TARGET_2ND_CPU_VARIANT :=
-
-# Match the optional mode bitmap to QTI support checks (power/patches).
-# No mode_ext_lib until a bounded, independent failure path is available.
-$(call soong_config_set_bool,qtipower,marble_axion_power,true)
