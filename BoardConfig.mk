@@ -41,3 +41,6 @@ TARGET_2ND_ARCH_VARIANT :=
 TARGET_2ND_CPU_ABI :=
 TARGET_2ND_CPU_ABI2 :=
 TARGET_2ND_CPU_VARIANT :=
+
+# AxDragonite interaction modes for the Qualcomm Power HAL
+$(call soong_config_set,qtipower,mode_ext_lib,//device/xiaomi/marble:libpower_modes_marble)
